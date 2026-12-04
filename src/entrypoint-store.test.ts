@@ -4,8 +4,8 @@
  * Covers:
  *   - createJobCounter: wrap, success/error increment/decrement, window eviction
  *   - applyEnvOverlay: the retired price variables warn and do nothing
- *   - GET /health: what the BLS health endpoint reports
- *   - Hono BLS server wiring (static analysis)
+ *   - GET /health: what the health endpoint reports
+ *   - Hono health server wiring (static analysis)
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -56,6 +56,7 @@ vi.mock('@ardrive/turbo-sdk/node', () => {
 import {
   createJobCounter,
   applyEnvOverlay,
+  parseRawConfig,
   refuseRetiredTurboCredentials,
   createTurboAdapter,
   createHealthApp,
@@ -204,6 +205,29 @@ describe('boot with a retired price variable', () => {
 
     expect(() => applyEnvOverlay({})).not.toThrow();
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('a config file that still carries a price logs one warning naming each field', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const out = parseRawConfig({
+      handlerPort: 3301,
+      basePricePerByte: '10',
+      kindPricing: { '5094': 5 },
+    } as Parameters<typeof parseRawConfig>[0]);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/basePricePerByte/);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/kindPricing/);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/connector/);
+    expect(out.handlerPort).toBe(3301);
+    expect(out).not.toHaveProperty('basePricePerByte');
+  });
+
+  it('a config file with no price logs nothing', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    parseRawConfig({ handlerPort: 3301 });
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('with neither set, nothing is logged about price', () => {

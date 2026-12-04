@@ -243,6 +243,17 @@ export interface TurboOnDemandClient {
   }): Promise<{ id: string }>;
 }
 
+/**
+ * An upload the store itself decided not to make, or could not pay for. Its
+ * message is written here, from settings and figures that /health already
+ * shows, so the job handler may give it to the caller. Any other error on the
+ * upload path may carry an upstream URL (RPC providers put the API key in it)
+ * and stays in the log.
+ */
+export class UploadRefusedError extends Error {
+  override readonly name = 'UploadRefusedError';
+}
+
 interface AdapterLogger {
   info(message: string): void;
   warn(message: string): void;
@@ -294,7 +305,7 @@ export function createOnDemandUploadAdapter(options: {
     const tokenAmount = (winc * ONE_ARIO) / wincPerArio + 1n;
     const ceiling = BigInt(Math.floor(maxArio * Number(ONE_ARIO)));
     if (tokenAmount > ceiling) {
-      throw new Error(
+      throw new UploadRefusedError(
         `top-up of ${tokenAmount} $ARIO base units is over the ceiling of ${maxArio} $ARIO per upload`
       );
     }
@@ -309,7 +320,7 @@ export function createOnDemandUploadAdapter(options: {
       if (now >= price) return;
       await new Promise((resolve) => setTimeout(resolve, creditPollMs));
     }
-    throw new Error(`top-up ${id} was not credited to ${account} in time`);
+    throw new UploadRefusedError(`top-up ${id} was not credited to ${account} in time`);
   };
 
   // One at a time, so concurrent uploads do not each buy the same shortfall.
@@ -338,7 +349,7 @@ export function createOnDemandUploadAdapter(options: {
           });
           return { txId: result.id };
         }
-        throw new Error(
+        throw new UploadRefusedError(
           `paid uploads are off: upload is ${data.length} bytes (~${itemBytes} signed), above the ` +
             `${TURBO_FREE_TIER_MAX_BYTES}-byte free tier, and no per-upload spend ceiling is ` +
             'configured (set STORE_TURBO_MAX_ARIO_PER_UPLOAD). Refused before contacting Turbo.'
@@ -351,7 +362,7 @@ export function createOnDemandUploadAdapter(options: {
           `paying from ${creditAccount} (ceiling ${maxArioPerUpload} $ARIO)`
       );
       const [cost] = await client.getUploadCosts({ bytes: [itemBytes] });
-      if (!cost) throw new Error('Turbo returned no price for this upload');
+      if (!cost) throw new UploadRefusedError('Turbo returned no price for this upload');
       await ensureCredit(creditAccount as string, BigInt(cost.winc), maxArioPerUpload);
       const result = await client.upload({
         data,

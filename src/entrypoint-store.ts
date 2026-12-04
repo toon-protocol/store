@@ -42,6 +42,9 @@
  *                            funding. Setting it pays for every upload;
  *                            unset, the store serves the free tier only.
  *                            See ./turbo-funding.ts (store#123/#128).
+ *   STORE_MAX_ACTIVE_UPLOADS -> unfinished chunked jobs held at once (default
+ *                            8). Each may hold 100 MiB in memory.
+ *                            See ./arweave-job-handler.ts.
 
  * Registers kind:5094 Arweave blob storage, plus kind:5095 ArNS buy when
  * ARNS_DVM_SOLANA_SECRET_KEY is configured.
@@ -64,7 +67,7 @@ import {
 } from '@toon-protocol/sdk';
 import type { NodeConfig } from '@toon-protocol/sdk';
 import { startStoreBackend, type StoreBackend, type StoreHandler } from './store-backend.js';
-import { createArweaveJobHandler } from './arweave-job-handler.js';
+import { createArweaveJobHandler, resolveMaxActiveUploads } from './arweave-job-handler.js';
 import {
   ARNS_BUY_KIND,
   createArnsBuyHandler,
@@ -306,8 +309,21 @@ interface StoreRawConfig {
 }
 
 // --- Parse and normalize config ---
-function parseRawConfig(raw: StoreRawConfig): StoreConfig {
+export function parseRawConfig(raw: StoreRawConfig): StoreConfig {
   const cfg: StoreConfig = {};
+
+  // The price fields a config file could carry before the connector's route
+  // price became the only one (connector ADR 0065). Like the retired price
+  // variables, they are read for nothing but this warning.
+  const retiredPriceFields = ['basePricePerByte', 'kindPricing'].filter((field) => field in raw);
+  if (retiredPriceFields.length > 0) {
+    console.warn(
+      `[store] WARNING: the config file sets ${retiredPriceFields.join(' and ')}, which ` +
+        `${retiredPriceFields.length > 1 ? 'do' : 'does'} nothing. The price of a store job is the ` +
+        "connector route's price (`price = { base, per_kib }` in connector.toml). Remove " +
+        `${retiredPriceFields.length > 1 ? 'them' : 'it'}.`
+    );
+  }
 
   if (raw.secretKey) {
     if (!/^[0-9a-fA-F]{64}$/.test(raw.secretKey)) {
@@ -468,7 +484,7 @@ export function resolveArnsBuyEnv(
   };
 }
 
-// --- GET /health (the BLS health server) ---
+// --- GET /health (the health server) ---
 
 /**
  * The Turbo funding block on /health (store#123/#128): the funding MODEL,
@@ -611,12 +627,21 @@ async function main(): Promise<void> {
       : {}),
   });
 
-  // The sdk's handler and in-memory ChunkManager, behind the store's 100 MiB
-  // cap on one job's data (./arweave-job-handler).
+  // The sdk's handler and in-memory ChunkManager, behind the store's own
+  // rules for a job: the 100 MiB cap, how long and how many chunked jobs it
+  // holds, and an early refusal of what it cannot pay for
+  // (./arweave-job-handler).
+  const maxActiveUploads = resolveMaxActiveUploads(process.env);
   const arweaveJobs = createArweaveJobHandler({
     turboAdapter: uploadAdapter,
+    maxActiveUploads,
     ...(rawConfig.arweaveTags ? { arweaveTags: rawConfig.arweaveTags } : {}),
+    // The same signer kind the adapter above measures the free tier with.
+    ...(onDemandEnv.paidUploadsEnabled ? {} : { freeTierOnly: { signerKind: 'solana-ed25519' } }),
   });
+  console.log(
+    `[store] chunked uploads: at most ${maxActiveUploads} held at once, up to 100 MiB each in memory`
+  );
 
   const devMode = process.env['NODE_ENV'] !== 'production';
 
@@ -747,6 +772,8 @@ async function main(): Promise<void> {
       await new Promise<void>((resolve, reject) => {
         storeBackend.close((err) => (err ? reject(err) : resolve()));
       });
+      // Unfinished chunked jobs die with the process: drop them and their timers.
+      arweaveJobs.close();
       console.log('[store] stopped gracefully');
     } catch (err) {
       console.error('[store] Error during shutdown:', err);
