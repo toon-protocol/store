@@ -389,6 +389,26 @@ the store refuses it at the chunk that takes its total over the cap. The
 connector had already charged for that chunk and the ones before it. A client should check the size
 before it sends anything. The cap is a constant in the store, not a setting.
 
+**A store that serves releases must set `STORE_TURBO_MAX_ARIO_PER_UPLOAD`.**
+It ships commented out in `.env.example`, because it needs a funded
+`STORE_TURBO_SOLANA_KEY` and without one the store does not boot. Left unset,
+paid uploads are off: the store takes files up to Turbo's free tier (107,520
+bytes, signed) and refuses anything larger at the chunk that crosses it, with
+an error that says paid uploads are off on this store. A release is almost
+always larger than that, so on a default deploy a release is refused.
+
+**Give the store memory for the jobs it holds.** A chunked job stays in memory
+until its last chunk: up to 100 MiB each, for up to `STORE_MAX_ACTIVE_UPLOADS`
+jobs (8 by default), and a job being assembled and uploaded briefly takes its
+size twice. That is roughly 1 GB in ordinary use at the default and 1.9 GB at
+worst, none of it inside Node's heap, so `NODE_OPTIONS` does not bound it. This
+bundle was sized for a 1 GB host: there, set `STORE_MAX_ACTIVE_UPLOADS=2` in
+`.env`, or use a larger box. The shared-edge overlay's `mem_limit: 256m` on
+`store` cannot hold a single 100 MiB job; raise it to at least 512m with
+`STORE_MAX_ACTIVE_UPLOADS=1` before serving releases there. The store drops a
+job that has sent no chunk for 120 seconds, and any job an hour after its first
+chunk, so an abandoned job does not hold its memory for long.
+
 ### What an upload costs you
 
 An upload's cost to the operator grows with its size: Turbo charges by the
@@ -414,28 +434,41 @@ takes the caller's payment for a large job and then fails the upload.
 
 ### A price that covers it
 
-Take the higher cost, $4.10 = 4,100,000 units for 102,400 KiB. That is 40.04
-units per KiB of data, so `per_kib` must be at least 41. With a margin:
+Take the higher cost, $4.10 = 4,100,000 units for 100 MiB. The connector
+charges on the payload, and a payload carries the file in base64, four
+characters for every three bytes. Sent in 1 MiB chunks, 100 MiB is 100 packets
+of 1,366 KiB each, 136,600 KiB in all, so the route breaks even at 4,100,000 ÷
+136,600 = 30.01: `per_kib` must be at least 31, before `base` adds anything.
+With a margin:
 
 ```toml
 price = { base = 1000, per_kib = 50 }
 ```
 
-| Upload | Charged, at least | ≈ | Turbo cost (2026-12-04) |
-|---|---|---|---|
-| 1 MiB | 52,200 | $0.05 | $0.04 |
-| 10 MiB | 513,000 | $0.51 | $0.41 |
-| 100 MiB | 5,121,000 | $5.12 | $4.10 |
+What a caller then pays for 100 MiB depends on the chunk size it picks,
+because every chunk is a packet and every packet pays `base`:
 
-"At least" because the sum counts only the data, as one payload: 1000 + 50 ×
-102,400 = 5,121,000 for 100 MiB. The real payloads are larger and each chunk
-pays `base` again, so the caller pays more than this and the margin is wider
-than the 25% shown.
+| | 1 MiB chunks | 90,000-byte chunks |
+|---|---|---|
+| Packets | 100 | 1,166 (1,165 full, one of 7,600 bytes) |
+| Base64 text per packet | 1,398,104 bytes | 120,000 bytes (10,136 in the last) |
+| KiB charged per packet, rounded up | 1,366 | 118 (10 in the last) |
+| Charge per packet | 1000 + 50 × 1,366 = 69,300 | 1000 + 50 × 118 = 6,900 (1,500 for the last) |
+| **Charged for 100 MiB** | 100 × 69,300 = **6,930,000** | 1,165 × 6,900 + 1,500 = **8,040,000** |
+| ≈ | **$6.93** | **$8.04** |
+| Turbo cost (2026-12-04) | $4.10 | $4.10 |
+
+These are floors: they count the base64 text of the file and nothing else in
+the payload. The rest of the event and its sealing add under a kibibyte to
+each packet, at most one more `per_kib` per packet. A 1 MiB file sent as one
+packet is charged 69,300 ($0.07) against a Turbo cost of $0.04, and 10 MiB in
+1 MiB chunks 693,000 ($0.69) against $0.41.
 
 **The bundle's default, `per_kib = 10`, does not cover this.** It is the
-devnet price, where the $ARIO is test money. It charges at least $1.03 for a
-100 MiB upload that costs $4.10. Raise it before you serve paid uploads on
-mainnet, on both store routes, which must carry the same price.
+devnet price, where the $ARIO is test money. By the same sum it charges
+1,466,000 ($1.47) in 1 MiB chunks, or 2,540,800 ($2.54) in 90,000-byte chunks,
+for a 100 MiB upload that costs $4.10. Raise it before you serve paid uploads
+on mainnet, on both store routes, which must carry the same price.
 
 A flat integer (`price = 1000`) is still valid if you want one — it is exactly
 `{ base = 1000, per_kib = 0 }`.

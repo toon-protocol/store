@@ -277,11 +277,26 @@ describe("deploy/ bundle is internally consistent", () => {
       "deploy/docker-compose.shared-edge.yml",
       "deploy/.env.example",
       "deploy/README.md",
+      // The template does hold a price, the route's `price = { base, per_kib }`,
+      // which is the one price there is. What it must not hold is the store's.
+      "deploy/connector.toml.template",
     ]) {
       expect(readRepoFile(file), file).not.toMatch(
         /FEE_PER_JOB|KIND_PRICING_|basePricePerByte/,
       );
     }
+  });
+
+  it("lets the operator set how many chunked jobs the store holds", () => {
+    // Each held job can be 100 MiB of memory, so the setting has to reach the
+    // container and the operator has to be told about it.
+    expect(readRepoFile("deploy/docker-compose.yml")).toMatch(
+      /^\s+STORE_MAX_ACTIVE_UPLOADS: \$\{STORE_MAX_ACTIVE_UPLOADS:-\}$/m,
+    );
+    expect(readRepoFile("deploy/.env.example")).toMatch(
+      /^# STORE_MAX_ACTIVE_UPLOADS=8$/m,
+    );
+    expect(readRepoFile("deploy/README.md")).toMatch(/STORE_MAX_ACTIVE_UPLOADS/);
   });
 
   it("gives a spend ceiling that pays for a 100 MiB upload", () => {

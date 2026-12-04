@@ -80,6 +80,10 @@ services:
       # No default here: a ceiling with no key stops the store from booting.
       # .env.example has the value that pays for a 100 MiB job, and the sum.
       STORE_TURBO_MAX_ARIO_PER_UPLOAD: ${STORE_TURBO_MAX_ARIO_PER_UPLOAD:-}
+      # Unfinished chunked jobs held at once; each can hold 100 MiB in memory,
+      # outside the Node heap NODE_OPTIONS bounds below. Empty = the store's
+      # default of 8. .env.example says what to set on a small box.
+      STORE_MAX_ACTIVE_UPLOADS: ${STORE_MAX_ACTIVE_UPLOADS:-}
       # Retired credentials, plumbed through ONLY so that a box whose .env
       # still sets one is refused at boot by name instead of silently
       # downgraded to the free tier (refuseRetiredTurboCredentials). Leave

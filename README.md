@@ -174,6 +174,41 @@ uploads nothing. A chunked job is refused at the chunk that takes its total
 over the cap. The cap is a constant, not a setting. A ceiling that pays for a
 job that size is worked out in [`deploy/.env.example`](./deploy/.env.example).
 
+**A job too big for one packet arrives in chunks**, and the store holds them
+in memory until the last one. Every chunk is paid for at the connector before
+the store sees it, so the store's rules for a chunked job are written to refuse
+early and by name:
+
+- **Two time windows.** The store drops a job when no chunk has arrived for
+  **120 seconds**, and **60 minutes** after its first chunk however steadily
+  they arrive. Each chunk restarts the first window and nothing restarts the
+  second. A chunk for a dropped job is refused with `Upload <uploadId>
+  expired ... Start again with a new uploadId`; the store remembers a dropped
+  uploadId for an hour so that it can say so.
+- **A chunk sent again is safe.** The same `chunkIndex` with the same bytes
+  gets the same answer again (`ack:<chunkIndex>`, or the transaction id if it
+  was the chunk that finished the job) and is counted once. The same
+  `chunkIndex` with different bytes is refused, and the job stays open with
+  the first ones.
+- **`STORE_MAX_ACTIVE_UPLOADS` jobs at once, 8 by default.** The first chunk
+  of one more is refused with `Server busy`; send it again later. A chunk
+  whose `uploadId`, `chunkIndex` or `totalChunks` is missing or out of range is
+  refused as malformed and takes no place.
+- **Paid uploads off means small files only.** With no
+  `STORE_TURBO_MAX_ARIO_PER_UPLOAD`, a job is refused at the chunk that takes
+  its signed size over the 107,520-byte free tier, with `Paid uploads are off
+  on this store`. It is not taken whole and failed at the end.
+- **An upload that fails says so.** The last chunk, like a single packet, is
+  answered `T00` (HTTP 502) `Arweave upload failed`, followed by the reason when
+  the store wrote it (the top-up would be over the ceiling, say). The chunks
+  are gone by then: the caller starts again with a new uploadId.
+
+**Size the memory for it.** Each held job can be 100 MiB, and a job being
+assembled and uploaded briefly takes its size twice. Allow 100 MiB for every
+job in `STORE_MAX_ACTIVE_UPLOADS`, as much again for the ones finishing at the
+same moment, and about 200 MB for the process: roughly 1 GB in ordinary use at
+the default of 8, and 1.9 GB at worst. On a smaller box, lower the setting.
+
 **What a caller pays is the connector route's `base` and `per_kib`**, charged
 on every packet: `base + per_kib × ceil(payload_len / 1024)`. What an upload
 costs you grows with its size, so `per_kib` has to cover Turbo's price per
@@ -202,6 +237,7 @@ devbox run build && devbox run test
 | `BLS_PORT` | `3400` | Health endpoint |
 | `STORE_TURBO_SOLANA_KEY` | *(free tier)* | Base58 Solana secret key: the one Turbo credential; signs and owns uploads, pays in $ARIO |
 | `STORE_TURBO_MAX_ARIO_PER_UPLOAD` | *(paid route off)* | Per-upload $ARIO ceiling for on-demand funding; setting it turns paid uploads ON. `deploy/.env.example` gives a value that pays for a 100 MiB job |
+| `STORE_MAX_ACTIVE_UPLOADS` | `8` | Unfinished chunked jobs held at once; each can hold 100 MiB in memory |
 | `STORE_TURBO_SOLANA_NETWORK` | `mainnet` | Which Solana network (and $ARIO mint) paid uploads spend on; mismatch with the gateway refuses to start |
 | `STORE_TURBO_SOLANA_GATEWAY` | *(SDK default)* | Solana RPC for the $ARIO path; `devnet` requires one naming a devnet RPC |
 | `STORE_CONFIG_JSON` / `STORE_CONFIG_PATH` | — | Full config as JSON, in place of the variables above |
