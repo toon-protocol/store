@@ -107,7 +107,13 @@ key_file = "/app/data/signer.key"
 #       1 KB ->      1,010          1 MB ->     11,240
 #     100 KB ->      2,000         50 MB ->    513,000   (~$0.51)
 #
-# ~$10.7/GB, which tracks what permanent Arweave storage costs plus a margin.
+# A job larger than one packet arrives in chunks, one packet each, and every
+# packet is charged this way. The store refuses a job over 100 MiB of data.
+#
+# `per_kib = 10` is the devnet price and is BELOW what the upload costs you:
+# on 2026-12-04 Turbo charged about $4.10 for 100 MiB, which needs a per_kib
+# of at least 41. deploy/README.md § Pricing has the sum and a price that
+# covers it. Set your own before you serve paid uploads on mainnet.
 #
 # This is the seam to copy for your own app: point handler_url at your
 # backend, pick your prefix, pick your price.

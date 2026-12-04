@@ -369,9 +369,73 @@ price = { base = 1000, per_kib = 10 }   # base + 10 per KiB, rounded up
 | 10 MB | 103,400 | $0.1034 |
 | 50 MB | 513,000 | $0.5130 |
 
-That is about **$10.7/GB**, which tracks what permanent Arweave storage costs
-plus a margin. Units are the settlement token's smallest unit; USDC has 6
-decimals, so 1,000,000 is $1.
+Units are the settlement token's smallest unit; USDC has 6 decimals, so
+1,000,000 is $1.
+
+**`base` and `per_kib` are what a caller pays, per packet.** The connector
+charges `base + per_kib × ceil(payload_len / 1024)` on each packet, where the
+payload is the sealed packet, not the file inside it. A job too big for one
+packet (the connector reads at most 2 MiB per request by default, and nginx
+here allows 4 MiB) arrives as a chunked upload, one paid packet per chunk, so the caller
+pays `base` once per chunk and `per_kib` on every kibibyte sent. The table
+above treats each upload as one payload of that size. Real payloads are larger
+than the data they carry (base64 alone adds a third), so a caller pays
+somewhat more than the table says.
+
+**The store refuses a job over 100 MiB of data** (104,857,600 bytes, measured
+on the decoded file, not on its base64 or the request body). The answer names
+the cap and nothing is uploaded. A chunked job does not declare its size, so
+the store refuses it at the chunk that takes its total over the cap. The
+connector had already charged for that chunk and the ones before it. A client should check the size
+before it sends anything. The cap is a constant in the store, not a setting.
+
+### What an upload costs you
+
+An upload's cost to the operator grows with its size: Turbo charges by the
+byte, and the store pays in $ARIO at the moment of the upload. The figures
+below are from 2026-12-04 and will drift with the AR and $ARIO prices. Fetch
+them again before you set a price.
+
+| Source (2026-12-04) | Figure |
+|---|---|
+| `https://payment.ardrive.io/v1/price/bytes/104857600` | 1,251,965,246,235 winc for 100 MiB |
+| `https://payment.ardrive.io/v1/price/ario/1000000` | 330,927,045 winc for 1 $ARIO, after Turbo's fee |
+| `https://payment.ardrive.io/v1/rates` | $42.01 per GiB when paying Turbo in USD |
+| CoinGecko, `ar-io-network` | $0.00092888 per $ARIO |
+
+- In $ARIO: 1,251,965,246,235 ÷ 330,927,045 = **3,783 $ARIO** for 100 MiB,
+  about $3.51 at that day's $ARIO price.
+- At Turbo's USD rate: $42.01 × 100 ÷ 1024 = **$4.10** for 100 MiB.
+
+The store buys 10% more credit than an upload is short of, so a 100 MiB
+upload on an empty Turbo account spends 4,162 $ARIO. That is why
+`.env.example` gives `STORE_TURBO_MAX_ARIO_PER_UPLOAD=6000`: a lower ceiling
+takes the caller's payment for a large job and then fails the upload.
+
+### A price that covers it
+
+Take the higher cost, $4.10 = 4,100,000 units for 102,400 KiB. That is 40.04
+units per KiB of data, so `per_kib` must be at least 41. With a margin:
+
+```toml
+price = { base = 1000, per_kib = 50 }
+```
+
+| Upload | Charged, at least | ≈ | Turbo cost (2026-12-04) |
+|---|---|---|---|
+| 1 MiB | 52,200 | $0.05 | $0.04 |
+| 10 MiB | 513,000 | $0.51 | $0.41 |
+| 100 MiB | 5,121,000 | $5.12 | $4.10 |
+
+"At least" because the sum counts only the data, as one payload: 1000 + 50 ×
+102,400 = 5,121,000 for 100 MiB. The real payloads are larger and each chunk
+pays `base` again, so the caller pays more than this and the margin is wider
+than the 25% shown.
+
+**The bundle's default, `per_kib = 10`, does not cover this.** It is the
+devnet price, where the $ARIO is test money. It charges at least $1.03 for a
+100 MiB upload that costs $4.10. Raise it before you serve paid uploads on
+mainnet, on both store routes, which must carry the same price.
 
 A flat integer (`price = 1000`) is still valid if you want one — it is exactly
 `{ base = 1000, per_kib = 0 }`.

@@ -3,7 +3,8 @@
  * carries an ENCRYPTED increment artifact through the real path unmodified:
  *
  *   buildBlobStorageRequest (core) -> POST /store (real startStoreBackend) ->
- *   real createArweaveDvmHandler (sdk) -> stub ArweaveUploadAdapter -> receipt
+ *   the store's job handler over the real createArweaveDvmHandler (sdk) ->
+ *   stub ArweaveUploadAdapter -> receipt
  *
  * Nothing here is mocked except the Turbo/Arweave network call itself (a stub
  * adapter that records what it was given) — the nostr event build/parse, HTTP
@@ -22,47 +23,7 @@ import { randomBytes } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { buildBlobStorageRequest } from '@toon-protocol/core';
-import {
-  createArweaveDvmHandler,
-  ChunkManager,
-  type ArweaveUploadAdapter,
-} from '@toon-protocol/sdk';
-import { startStoreBackend, type StoreHandler } from './store-backend.js';
-
-/** Records every upload it receives instead of touching the network. */
-function createRecordingAdapter(): ArweaveUploadAdapter & {
-  uploads: { data: Buffer; tags?: Record<string, string>; txId: string }[];
-} {
-  const uploads: { data: Buffer; tags?: Record<string, string>; txId: string }[] = [];
-  return {
-    uploads,
-    async upload(data, tags) {
-      const txId = `stub-tx-${uploads.length + 1}-${data.length}`;
-      uploads.push({ data: Buffer.from(data), tags, txId });
-      return { txId };
-    },
-  };
-}
-
-async function withRealBackend(
-  adapter: ArweaveUploadAdapter,
-  run: (url: string) => Promise<void>
-): Promise<void> {
-  const handle = createArweaveDvmHandler({
-    turboAdapter: adapter,
-    chunkManager: new ChunkManager(),
-  }) as unknown as StoreHandler;
-  const backend = startStoreBackend({ handle, handlerPort: 0, devMode: false });
-  const address = (
-    backend as unknown as { address(): { port: number } }
-  ).address();
-  const url = `http://127.0.0.1:${address.port}/store`;
-  try {
-    await run(url);
-  } finally {
-    await new Promise<void>((resolve) => backend.close(() => resolve()));
-  }
-}
+import { createRecordingAdapter, withRealBackend } from './store-backend.harness.js';
 
 describe('kind:5094 carries an encrypted increment artifact end to end', () => {
   it('a small artifact (e.g. a plan) round-trips byte-for-byte with a real signature', async () => {

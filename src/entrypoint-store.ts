@@ -58,15 +58,13 @@ import { Hono } from 'hono';
 import { getPublicKey } from 'nostr-tools/pure';
 import type { StoreHealthResponse } from '@toon-protocol/sdk';
 import {
-  createArweaveDvmHandler,
-  type ArweaveDvmConfig,
-  ChunkManager,
   base58Decode,
   base58Encode,
   generateSolanaKeypair,
 } from '@toon-protocol/sdk';
 import type { NodeConfig } from '@toon-protocol/sdk';
 import { startStoreBackend, type StoreBackend, type StoreHandler } from './store-backend.js';
+import { createArweaveJobHandler } from './arweave-job-handler.js';
 import {
   ARNS_BUY_KIND,
   createArnsBuyHandler,
@@ -613,20 +611,19 @@ async function main(): Promise<void> {
       : {}),
   });
 
-  const chunkManager = new ChunkManager(); // in-memory, v1
-
-  const arweaveConfig: ArweaveDvmConfig = {
+  // The sdk's handler and in-memory ChunkManager, behind the store's 100 MiB
+  // cap on one job's data (./arweave-job-handler).
+  const arweaveJobs = createArweaveJobHandler({
     turboAdapter: uploadAdapter,
-    chunkManager,
-    arweaveTags: rawConfig.arweaveTags,
-  };
+    ...(rawConfig.arweaveTags ? { arweaveTags: rawConfig.arweaveTags } : {}),
+  });
 
   const devMode = process.env['NODE_ENV'] !== 'production';
 
   // Job counter shim — wraps the handler to track byKind + byStatus counters
   // (surfaced by the BLS /health endpoint).
   const counter = createJobCounter();
-  const arweaveHandler = counter.wrap(5094, createArweaveDvmHandler(arweaveConfig));
+  const arweaveHandler = counter.wrap(5094, arweaveJobs.handle);
 
   // kind:5095 ArNS brokered buy ("buyfor") — enabled only when the DVM has a
   // funded Solana payer wallet configured. Defaults to DEVNET.

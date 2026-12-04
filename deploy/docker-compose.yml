@@ -77,6 +77,8 @@ services:
       STORE_TURBO_SOLANA_KEY: ${STORE_TURBO_SOLANA_KEY:-}
       # Per-upload $ARIO ceiling; setting it is the spend authorization.
       # Unset = free tier only, above-ceiling uploads refused by name.
+      # No default here: a ceiling with no key stops the store from booting.
+      # .env.example has the value that pays for a 100 MiB job, and the sum.
       STORE_TURBO_MAX_ARIO_PER_UPLOAD: ${STORE_TURBO_MAX_ARIO_PER_UPLOAD:-}
       # Retired credentials, plumbed through ONLY so that a box whose .env
       # still sets one is refused at boot by name instead of silently

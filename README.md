@@ -168,6 +168,18 @@ bundler's free allowance, which is finite (an exhausted signer gets a 402), and
 above-ceiling uploads are refused by name before any bytes reach Turbo. There is
 no background spender and nothing to monitor.
 
+**One job carries at most 100 MiB of data** (104,857,600 bytes of the decoded
+file). The store refuses a larger one with an error that names the cap, and
+uploads nothing. A chunked job is refused at the chunk that takes its total
+over the cap. The cap is a constant, not a setting. A ceiling that pays for a
+job that size is worked out in [`deploy/.env.example`](./deploy/.env.example).
+
+**What a caller pays is the connector route's `base` and `per_kib`**, charged
+on every packet: `base + per_kib × ceil(payload_len / 1024)`. What an upload
+costs you grows with its size, so `per_kib` has to cover Turbo's price per
+byte. [`deploy/README.md` § Pricing](./deploy/README.md#pricing) has the sum
+and an example price that covers a 100 MiB upload.
+
 There is no connector in this loop — you are talking to the backend directly,
 which is exactly what the connector does once it has been paid.
 
@@ -189,14 +201,14 @@ devbox run build && devbox run test
 | `HANDLER_PORT` | `3300` | The job backend the connector proxies to |
 | `BLS_PORT` | `3400` | Health endpoint |
 | `STORE_TURBO_SOLANA_KEY` | *(free tier)* | Base58 Solana secret key: the one Turbo credential; signs and owns uploads, pays in $ARIO |
-| `STORE_TURBO_MAX_ARIO_PER_UPLOAD` | *(paid route off)* | Per-upload $ARIO ceiling for on-demand funding; setting it turns paid uploads ON |
+| `STORE_TURBO_MAX_ARIO_PER_UPLOAD` | *(paid route off)* | Per-upload $ARIO ceiling for on-demand funding; setting it turns paid uploads ON. `deploy/.env.example` gives a value that pays for a 100 MiB job |
 | `STORE_TURBO_SOLANA_NETWORK` | `mainnet` | Which Solana network (and $ARIO mint) paid uploads spend on; mismatch with the gateway refuses to start |
 | `STORE_TURBO_SOLANA_GATEWAY` | *(SDK default)* | Solana RPC for the $ARIO path; `devnet` requires one naming a devnet RPC |
 | `STORE_CONFIG_JSON` / `STORE_CONFIG_PATH` | — | Full config as JSON, in place of the variables above |
 | `LOG_LEVEL` | `info` | |
 
-None of these is a price. What a job costs is the connector route's `price`,
-and `/health` reports no price. `FEE_PER_JOB` and `KIND_PRICING_<kind>` used
+None of these is a price. What a job costs is the connector route's `price`
+(`base` and `per_kib`), and `/health` reports no price. `FEE_PER_JOB` and `KIND_PRICING_<kind>` used
 to set an advertised one: for this release the store still accepts them, does
 nothing with them, and logs one warning at boot naming each one set. The next
 release removes them, so delete them from your environment now.

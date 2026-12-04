@@ -206,8 +206,9 @@ const EXPECTED_MIN_SPONSORED_DEPOSIT = 1000000;
 
 // The store bills a SCHEDULE, not a flat price: an upload can be any size, and
 // a flat figure charges a 50 MB object the same as a 1 KB one. `base` is the
-// floor every upload pays (0.001 USDC), `per_kib` the slope — together about
-// $10.7/GB, which tracks what permanent Arweave storage costs plus a margin.
+// floor every packet pays (0.001 USDC), `per_kib` the slope. This is the
+// devnet price. It is below what Turbo charges the operator: deploy/README.md
+// § Pricing works out a price that covers the cost.
 const EXPECTED_ROUTE_BASE = 1000;
 const EXPECTED_ROUTE_PER_KIB = 10;
 
@@ -281,6 +282,25 @@ describe("deploy/ bundle is internally consistent", () => {
         /FEE_PER_JOB|KIND_PRICING_|basePricePerByte/,
       );
     }
+  });
+
+  it("gives a spend ceiling that pays for a 100 MiB upload", () => {
+    // The store refuses a job over 100 MiB, so the ceiling an operator copies
+    // from .env.example must pay for one that size. Turbo's quotes on
+    // 2026-12-04 (https://payment.ardrive.io/v1):
+    //   price/bytes/104857600 -> 1,251,965,246,235 winc for 100 MiB
+    //   price/ario/1000000    ->       330,927,045 winc for 1 $ARIO
+    // That is 3,783.2 $ARIO, and the store buys 10% over what it is short of:
+    // 4,162 $ARIO. When the quotes move, redo this sum and the one in
+    // .env.example together.
+    const ARIO_FOR_100_MIB_ON_2026_12_04 = 4162;
+    const example = readRepoFile("deploy/.env.example").match(
+      /^# STORE_TURBO_MAX_ARIO_PER_UPLOAD=(\d+)$/m,
+    );
+    expect(example, "the commented example line").not.toBeNull();
+    expect(Number(example?.[1])).toBeGreaterThanOrEqual(
+      ARIO_FOR_100_MIB_ON_2026_12_04,
+    );
   });
 
   it("prices the store route as a schedule over payload length", () => {
