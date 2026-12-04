@@ -3,8 +3,9 @@
  *
  * Covers:
  *   - createJobCounter: wrap, success/error increment/decrement, window eviction
- *   - applyEnvOverlay: KIND_PRICING_<kind> env-var parsing and precedence
- *   - Hono BLS server: GET /health registration (static analysis)
+ *   - applyEnvOverlay: the retired price variables warn and do nothing
+ *   - GET /health: what the BLS health endpoint reports
+ *   - Hono BLS server wiring (static analysis)
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -57,6 +58,7 @@ import {
   applyEnvOverlay,
   refuseRetiredTurboCredentials,
   createTurboAdapter,
+  createHealthApp,
 } from './entrypoint-store.js';
 
 // ── Job counter tests ────────────────────────────────────────────────────────
@@ -126,7 +128,7 @@ describe('createJobCounter', () => {
   });
 });
 
-// ── applyEnvOverlay KIND_PRICING tests ───────────────────────────────────────
+// ── applyEnvOverlay: retired price variables ─────────────────────────────────
 
 const SECRET_HEX = 'a'.repeat(64);
 
@@ -165,36 +167,88 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('applyEnvOverlay — KIND_PRICING_<kind> support', () => {
-  it('KIND_PRICING_5094 alone populates kindPricing[5094]', () => {
-    process.env['KIND_PRICING_5094'] = '5';
+// The connector's route price is store's only price (connector ADR 0065).
+// FEE_PER_JOB and KIND_PRICING_<kind> are accepted for one more release so a
+// box whose .env still sets them keeps booting, but they do nothing.
+describe('boot with a retired price variable', () => {
+  it('FEE_PER_JOB logs one warning naming it and boots normally', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    process.env['FEE_PER_JOB'] = '10';
+
     const out = applyEnvOverlay({});
-    expect(out.kindPricing?.[5094]).toBe(5n);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/FEE_PER_JOB/);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/connector/);
+    expect(out.handlerPort).toBe(3300);
+    expect(out.blsPort).toBe(3400);
   });
 
-  it('KIND_PRICING_5094 + KIND_PRICING_5250 both populate kindPricing', () => {
+  it('KIND_PRICING_<kind> logs one warning naming each variable set', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     process.env['KIND_PRICING_5094'] = '5';
     process.env['KIND_PRICING_5250'] = '10000';
+
     const out = applyEnvOverlay({});
-    expect(out.kindPricing?.[5094]).toBe(5n);
-    expect(out.kindPricing?.[5250]).toBe(10000n);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/KIND_PRICING_5094/);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/KIND_PRICING_5250/);
+    expect(out.handlerPort).toBe(3300);
   });
 
-  it('KIND_PRICING_5094=5 coexists with FEE_PER_JOB basePricePerByte', () => {
-    process.env['FEE_PER_JOB'] = '10';
-    process.env['KIND_PRICING_5094'] = '5';
-    const out = applyEnvOverlay({});
-    // FEE_PER_JOB sets basePricePerByte. (kind:5250 was removed in commit
-    // ca29625 — DVM is Arweave-only now, so FEE_PER_JOB no longer fans
-    // out to a per-kind entry.)
-    expect(out.basePricePerByte).toBe(10n);
-    // KIND_PRICING_5094 sets kind 5094 pricing
-    expect(out.kindPricing?.[5094]).toBe(5n);
-  });
+  it('a value that was never a valid price still only warns', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    process.env['FEE_PER_JOB'] = 'ten';
+    process.env['KIND_PRICING_abc'] = 'x';
 
-  it('malformed key KIND_PRICING_abc is ignored (no throw)', () => {
-    process.env['KIND_PRICING_abc'] = '5';
     expect(() => applyEnvOverlay({})).not.toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('with neither set, nothing is logged about price', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    applyEnvOverlay({});
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+// ── GET /health ──────────────────────────────────────────────────────────────
+
+describe('GET /health', () => {
+  const turbo = {
+    source: 'ephemeral-free-tier',
+    token: 'ario',
+    network: 'mainnet',
+    mint: 'fake-mint',
+    freeTierMaxBytes: 107520,
+    paidUploads: 'off' as const,
+  };
+
+  it('reports the handler kinds, recent jobs and the Turbo block, and no price', async () => {
+    const counter = createJobCounter();
+    await counter.wrap(5094, async () => 'ok')({});
+    const app = createHealthApp({
+      nodePubkey: 'a'.repeat(64),
+      handlerKinds: [5094, 5095],
+      jobsRecent: () => counter.snapshot(),
+      turbo,
+    });
+
+    const res = await app.request('/health');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+
+    expect(body['status']).toBe('ok');
+    expect(body['nodePubkey']).toBe('a'.repeat(64));
+    expect(body['handlerKinds']).toEqual([5094, 5095]);
+    expect(body['jobsRecent']).toMatchObject({
+      total: 1,
+      byKind: [{ kind: 5094, count: 1 }],
+    });
+    expect(body['turbo']).toEqual(turbo);
+    expect(body).not.toHaveProperty('basePricePerByte');
+    expect(body).not.toHaveProperty('kindPricing');
   });
 });
 
@@ -351,10 +405,6 @@ describe('entrypoint-store.ts — BLS server static analysis', () => {
 
   it('imports serve from @hono/node-server', () => {
     expect(src).toMatch(/import.*serve.*from ['"]@hono\/node-server['"]/);
-  });
-
-  it('registers GET /health route', () => {
-    expect(src).toMatch(/blsApp\.get\(['"]\/health['"]/);
   });
 
   it('calls serve with blsPort', () => {

@@ -16,9 +16,9 @@
  *   NODE_NOSTR_SECRET_KEY -> config.secretKey (64-char hex)
  *   BLS_PORT              -> config.blsPort (default: 3400; health endpoint)
  *   HANDLER_PORT          -> config.handlerPort (default: 3300; POST /store backend)
- *   FEE_PER_JOB           -> config.basePricePerByte (informational; the connector
- *                            enforces the flat route price)
- *   KIND_PRICING_<kind>   -> config.kindPricing[kind] (per-kind override)
+ *   FEE_PER_JOB, KIND_PRICING_<kind> -> retired: accepted for one release,
+ *                            each boot logs one warning, and they do nothing.
+ *                            The connector's route price is the only price.
  *   STORE_TURBO_SOLANA_KEY -> base58 64-byte Solana secret key: the ONE Turbo
  *                            credential. Signs every upload and, with the
  *                            ceiling below, pays for them in $ARIO. Treated as secret
@@ -303,8 +303,6 @@ interface StoreRawConfig {
   secretKey?: string; // hex
   blsPort?: number;
   handlerPort?: number;
-  basePricePerByte?: string | number;
-  kindPricing?: Record<string, string | number>;
   // Arweave upload config
   arweaveTags?: Record<string, string>;
 }
@@ -325,16 +323,6 @@ function parseRawConfig(raw: StoreRawConfig): StoreConfig {
   }
   if (raw.handlerPort !== undefined) {
     cfg.handlerPort = raw.handlerPort;
-  }
-  if (raw.basePricePerByte) {
-    cfg.basePricePerByte = BigInt(String(raw.basePricePerByte));
-  }
-  if (raw.kindPricing) {
-    cfg.kindPricing = Object.fromEntries(
-      Object.entries(raw.kindPricing)
-        .filter(([k]) => !isNaN(parseInt(k, 10)))
-        .map(([k, v]) => [parseInt(k, 10), BigInt(String(v))])
-    );
   }
 
   return cfg;
@@ -416,35 +404,20 @@ export function applyEnvOverlay(cfg: StoreConfig): StoreConfig {
     throw new Error('HANDLER_PORT and BLS_PORT must differ');
   }
 
-  // Base price per byte (default 10n). Informational only: the connector is the
-  // front payment proxy and enforces the FLAT route price; this is surfaced on
-  // the BLS /health endpoint for operators.
-  if (env['FEE_PER_JOB']) {
-    out.basePricePerByte = BigInt(env['FEE_PER_JOB']);
-  } else if (out.basePricePerByte === undefined) {
-    out.basePricePerByte = 10n;
-  }
-
-  // KIND_PRICING_<kind>=<value> — per-kind overrides take precedence over FEE_PER_JOB
-  // Scan all env keys matching /^KIND_PRICING_(\d+)$/.
-  const kindPricingPattern = /^KIND_PRICING_(\d+)$/;
-  for (const [key, value] of Object.entries(env)) {
-    const match = kindPricingPattern.exec(key);
-    if (!match || value === undefined) continue;
-    const rawKind = match[1];
-    if (rawKind === undefined) continue;
-    const kind = parseInt(rawKind, 10);
-    if (!Number.isFinite(kind)) continue;
-    try {
-      const price = BigInt(value);
-      out.kindPricing = { ...out.kindPricing, [kind]: price };
-    } catch {
-      // Surface bad config: log a warning so operators can see why the env
-      // var didn't take effect. Do not throw — keeps startup resilient.
-      console.warn(
-        `[store] Ignoring ${key}: value ${JSON.stringify(value)} is not a valid bigint`
-      );
-    }
+  // The retired price variables (connector ADR 0065): the connector's route
+  // price is the only price, so these are read for nothing but this warning.
+  // A box whose .env still sets one boots as before; the next release drops
+  // the warning too.
+  const retiredPriceVars = Object.keys(env)
+    .filter((key) => key === 'FEE_PER_JOB' || key.startsWith('KIND_PRICING_'))
+    .filter((key) => env[key])
+    .sort();
+  if (retiredPriceVars.length > 0) {
+    console.warn(
+      `[store] WARNING: ${retiredPriceVars.join(', ')} ${retiredPriceVars.length > 1 ? 'are' : 'is'} set but ` +
+        "does nothing. The price of a store job is the connector route's price " +
+        '(`price = { base, per_kib }` in connector.toml). Remove it: the next release stops accepting it.'
+    );
   }
 
   return out;
@@ -495,6 +468,61 @@ export function resolveArnsBuyEnv(
     network: networkRaw as ArnsNetwork,
     ...(hex ? { solanaSecretKey: Uint8Array.from(Buffer.from(hex, 'hex')) } : {}),
   };
+}
+
+// --- GET /health (the BLS health server) ---
+
+/**
+ * The Turbo funding block on /health (store#123/#128): the funding MODEL,
+ * stated. With per-upload on-demand funding there is no standing balance to
+ * report, and /health is world-readable behind nginx, so the block carries
+ * configuration facts only — never upstream error text, which routinely embeds
+ * RPC URLs (and Helius/QuickNode put the API key in the URL).
+ */
+export interface HealthTurboBlock {
+  source: string;
+  token: string;
+  network: string;
+  mint: string;
+  freeTierMaxBytes: number;
+  paidUploads: 'on-demand' | 'off';
+  maxArioPerUpload?: number;
+  creditAccount?: string;
+  accountAddress?: string;
+}
+
+/**
+ * What /health answers. The sdk's StoreHealthResponse without its two price
+ * fields: store has no price of its own, the connector route does (connector
+ * ADR 0065).
+ */
+export type StoreHealth = Omit<StoreHealthResponse, 'kindPricing' | 'basePricePerByte'> & {
+  turbo: HealthTurboBlock;
+};
+
+export function createHealthApp(deps: {
+  nodePubkey: string;
+  handlerKinds: number[];
+  jobsRecent: () => StoreHealth['jobsRecent'];
+  turbo: HealthTurboBlock;
+  /** Epoch ms the node started at; defaults to now. */
+  startedAt?: number;
+}): Hono {
+  const startedAt = deps.startedAt ?? Date.now();
+  const app = new Hono();
+  app.get('/health', (c) => {
+    const health: StoreHealth = {
+      status: 'ok',
+      version: '1.0.0',
+      nodePubkey: deps.nodePubkey,
+      uptimeSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+      handlerKinds: deps.handlerKinds,
+      jobsRecent: deps.jobsRecent(),
+      turbo: deps.turbo,
+    };
+    return c.json(health);
+  });
+  return app;
 }
 
 // --- Main entrypoint ---
@@ -663,54 +691,26 @@ async function main(): Promise<void> {
   const startedAt = Date.now();
   const blsPort = config.blsPort ?? 3400;
 
-  const blsApp = new Hono();
-  blsApp.get('/health', (c) => {
-    // StoreHealthResponse plus the Turbo funding block (store#123/#128): the
-    // funding MODEL, stated. With per-upload on-demand funding there is no
-    // standing balance to report, and /health is world-readable behind nginx,
-    // so the block carries configuration facts only — never upstream error
-    // text, which routinely embeds RPC URLs (and Helius/QuickNode put the API
-    // key in the URL). The extra field is additive, so existing consumers of
-    // the canonical type are unaffected.
-    const health: StoreHealthResponse & {
-      turbo: {
-        source: string;
-        token: string;
-        network: string;
-        mint: string;
-        freeTierMaxBytes: number;
-        paidUploads: 'on-demand' | 'off';
-        maxArioPerUpload?: number;
-        accountAddress?: string;
-      };
-    } = {
-      status: 'ok',
-      version: '1.0.0',
-      nodePubkey: safePubkey,
-      uptimeSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
-      handlerKinds,
-      kindPricing: Object.fromEntries(
-        Object.entries(config.kindPricing ?? {}).map(([k, v]) => [k, String(v)])
-      ),
-      basePricePerByte: String(config.basePricePerByte ?? 10n),
-      jobsRecent: counter.snapshot(),
-      turbo: {
-        source: turboResult.source,
-        token: 'ario',
-        network: turboNetwork.network,
-        mint: turboNetwork.mint,
-        freeTierMaxBytes: TURBO_FREE_TIER_MAX_BYTES,
-        paidUploads: onDemandEnv.paidUploadsEnabled ? 'on-demand' : 'off',
-        ...(onDemandEnv.maxArioPerUpload !== undefined
-          ? { maxArioPerUpload: onDemandEnv.maxArioPerUpload }
-          : {}),
-        ...(turboResult.creditAccount ? { creditAccount: turboResult.creditAccount } : {}),
-        ...(turboResult.arweaveAddress
-          ? { accountAddress: turboResult.arweaveAddress }
-          : {}),
-      },
-    };
-    return c.json(health);
+  const blsApp = createHealthApp({
+    nodePubkey: safePubkey,
+    handlerKinds,
+    jobsRecent: () => counter.snapshot(),
+    startedAt,
+    turbo: {
+      source: turboResult.source,
+      token: 'ario',
+      network: turboNetwork.network,
+      mint: turboNetwork.mint,
+      freeTierMaxBytes: TURBO_FREE_TIER_MAX_BYTES,
+      paidUploads: onDemandEnv.paidUploadsEnabled ? 'on-demand' : 'off',
+      ...(onDemandEnv.maxArioPerUpload !== undefined
+        ? { maxArioPerUpload: onDemandEnv.maxArioPerUpload }
+        : {}),
+      ...(turboResult.creditAccount ? { creditAccount: turboResult.creditAccount } : {}),
+      ...(turboResult.arweaveAddress
+        ? { accountAddress: turboResult.arweaveAddress }
+        : {}),
+    },
   });
 
   const blsServer = serve({ fetch: blsApp.fetch, port: blsPort }) as unknown as {

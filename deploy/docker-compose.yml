@@ -71,7 +71,6 @@ services:
       NODE_NOSTR_SECRET_KEY: ${STORE_NOSTR_SECRET_KEY:?set STORE_NOSTR_SECRET_KEY in .env (64-char hex)}
       HANDLER_PORT: '3300'
       BLS_PORT: '3400'
-      FEE_PER_JOB: ${FEE_PER_JOB:-10}
       # The ONE Turbo credential (store#128): a base58 Solana secret key that
       # signs the uploads, owns them, and pays for the above-free-tier ones
       # in $ARIO on demand.

@@ -266,6 +266,23 @@ describe("deploy/ bundle is internally consistent", () => {
     );
   });
 
+  // The connector route's `price` is the only price. The store's own
+  // FEE_PER_JOB / KIND_PRICING_<kind> do nothing (the store warns when it
+  // sees one), so a bundle that still sets or explains them is describing a
+  // second price that does not exist.
+  it("sets no price on the store, only on the connector route", () => {
+    for (const file of [
+      "deploy/docker-compose.yml",
+      "deploy/docker-compose.shared-edge.yml",
+      "deploy/.env.example",
+      "deploy/README.md",
+    ]) {
+      expect(readRepoFile(file), file).not.toMatch(
+        /FEE_PER_JOB|KIND_PRICING_|basePricePerByte/,
+      );
+    }
+  });
+
   it("prices the store route as a schedule over payload length", () => {
     const terminated = connectorToml.routes.find(
       (r) => r.prefix === TERMINATED_PREFIX,

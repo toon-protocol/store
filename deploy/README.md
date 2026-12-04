@@ -376,12 +376,10 @@ decimals, so 1,000,000 is $1.
 A flat integer (`price = 1000`) is still valid if you want one — it is exactly
 `{ base = 1000, per_kib = 0 }`.
 
-**One thing to know:** the store separately advertises `basePricePerByte` on
-`/health` (from `FEE_PER_JOB`, default 10). That figure is **informational**
-— the connector is what actually charges, using the schedule above. The two
-have never agreed, and the advertised field counts per *byte* where the route
-counts per *KiB*, so it cannot express this schedule exactly. Treat `/health`
-as a hint, and this route as the price.
+**This route is the only price.** The store container has no price setting
+and its `/health` reports none. If your `.env` still carries a price variable
+from an older bundle, delete the line: the store ignores it and says so in its
+boot log.
 
 ## Following connector releases
 

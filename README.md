@@ -148,7 +148,7 @@ Then:
 
 ```bash
 curl localhost:3400/health
-# {"status":"ok","handlerKinds":[5094],"basePricePerByte":"10",...}
+# {"status":"ok","handlerKinds":[5094,5095],"jobsRecent":{...},"turbo":{...},...}
 ```
 
 The store takes **one** Turbo credential: `STORE_TURBO_SOLANA_KEY`, base58 of
@@ -192,9 +192,14 @@ devbox run build && devbox run test
 | `STORE_TURBO_MAX_ARIO_PER_UPLOAD` | *(paid route off)* | Per-upload $ARIO ceiling for on-demand funding; setting it turns paid uploads ON |
 | `STORE_TURBO_SOLANA_NETWORK` | `mainnet` | Which Solana network (and $ARIO mint) paid uploads spend on; mismatch with the gateway refuses to start |
 | `STORE_TURBO_SOLANA_GATEWAY` | *(SDK default)* | Solana RPC for the $ARIO path; `devnet` requires one naming a devnet RPC |
-| `FEE_PER_JOB` | `10` | Advertised price per job |
 | `STORE_CONFIG_JSON` / `STORE_CONFIG_PATH` | — | Full config as JSON, in place of the variables above |
 | `LOG_LEVEL` | `info` | |
+
+None of these is a price. What a job costs is the connector route's `price`,
+and `/health` reports no price. `FEE_PER_JOB` and `KIND_PRICING_<kind>` used
+to set an advertised one: for this release the store still accepts them, does
+nothing with them, and logs one warning at boot naming each one set. The next
+release removes them, so delete them from your environment now.
 
 `kind:5095`'s credential is listed in
 [`deploy/.env.example`](./deploy/.env.example), which documents it and how to
